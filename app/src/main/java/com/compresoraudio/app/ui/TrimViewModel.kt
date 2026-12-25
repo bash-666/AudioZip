@@ -6,7 +6,6 @@ import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
-import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.arthenica.ffmpegkit.FFmpegKit
@@ -53,6 +52,7 @@ data class TrimUiState(
     val files: List<TrimFileItem> = emptyList(),
     val segments: List<TrimSegment> = emptyList(),
     val selectedFileId: Long? = null,
+    val selectedSegmentId: Long? = null,
     val outputFormat: OutputFormat = OutputFormat.MP3,
     val quality: Quality = Quality.MEDIA,
     val manualBitrateKbps: Int = 128,
@@ -77,6 +77,10 @@ class TrimViewModel(app: Application) : AndroidViewModel(app) {
     private var nextSegmentId = 1L
     private var exportJob: Job? = null
     private var previewPlayer: MediaPlayer? = null
+    private var previewFileId: Long? = null
+    private var previewEndMs: Long = 0L
+    private var previewPrepared: Boolean = false
+    private var previewWantPlay: Boolean = false
     private val previewHandler = Handler(Looper.getMainLooper())
 
     private fun trimDir(): File = File(appContext.cacheDir, "trim").apply { mkdirs() }
@@ -169,8 +173,28 @@ class TrimViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun selectFile(id: Long) {
+        if (_state.value.selectedFileId == id) return
         stopPreview()
-        _state.update { it.copy(selectedFileId = id) }
+        _state.update { it.copy(selectedFileId = id, selectedSegmentId = null) }
+    }
+
+    /** Loads a result fragment back into the editor (its file and range). */
+    fun selectSegment(id: Long) {
+        val s = _state.value
+        val seg = s.segments.firstOrNull { it.id == id } ?: return
+        if (s.files.none { it.id == seg.fileId }) return
+        stopPreview()
+        _state.update { st ->
+            st.copy(
+                selectedFileId = seg.fileId,
+                selectedSegmentId = seg.id,
+                files = st.files.map { f ->
+                    if (f.id == seg.fileId) {
+                        f.copy(selStartMs = seg.startMs, selEndMs = seg.endMs)
+                    } else f
+                },
+            )
+        }
     }
 
     fun removeFile(id: Long) {
@@ -182,10 +206,14 @@ class TrimViewModel(app: Application) : AndroidViewModel(app) {
         s.files.firstOrNull { it.id == id }?.cachedPath?.let { runCatching { File(it).delete() } }
         _state.update { st ->
             val files = st.files.filterNot { it.id == id }
+            val segments = st.segments.filterNot { it.fileId == id }
             st.copy(
                 files = files,
-                segments = st.segments.filterNot { it.fileId == id },
+                segments = segments,
                 selectedFileId = if (st.selectedFileId == id) files.firstOrNull()?.id else st.selectedFileId,
+                selectedSegmentId = st.selectedSegmentId?.takeIf { sel ->
+                    segments.any { it.id == sel }
+                },
             )
         }
     }
@@ -197,13 +225,29 @@ class TrimViewModel(app: Application) : AndroidViewModel(app) {
             f.cachedPath?.let { runCatching { File(it).delete() } }
         }
         _state.update {
-            it.copy(files = emptyList(), segments = emptyList(), selectedFileId = null, message = "")
+            it.copy(
+                files = emptyList(), segments = emptyList(),
+                selectedFileId = null, selectedSegmentId = null, message = "",
+            )
         }
     }
 
     // ---------- Selection / waveform ----------
 
     fun setRange(fileId: Long, startMs: Long, endMs: Long) {
+        // A paused/playing preview only survives a range change that still
+        // contains its position; otherwise it is invalidated.
+        val file = _state.value.files.firstOrNull { it.id == fileId }
+        if (file != null && file.durationMs > 0 && previewFileId == fileId) {
+            val end = endMs.coerceIn(MIN_SEGMENT_MS, file.durationMs)
+            val start = startMs.coerceIn(0L, end - MIN_SEGMENT_MS)
+            val pos = _state.value.previewPositionMs
+            if (pos == null || pos < start || pos >= end) {
+                stopPreview()
+            } else {
+                previewEndMs = end
+            }
+        }
         _state.update { s ->
             s.copy(
                 files = s.files.map { f ->
@@ -218,6 +262,10 @@ class TrimViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun resetSelection(fileId: Long) {
+        if (previewFileId == fileId) {
+            val dur = _state.value.files.firstOrNull { it.id == fileId }?.durationMs ?: 0L
+            if (dur > 0) previewEndMs = dur
+        }
         _state.update { s ->
             s.copy(
                 files = s.files.map { f ->
@@ -265,7 +313,8 @@ class TrimViewModel(app: Application) : AndroidViewModel(app) {
         _state.update {
             it.copy(
                 segments = it.segments + seg,
-                message = "Segmento agregado (${it.segments.size + 1})",
+                selectedSegmentId = seg.id,
+                message = "Fragmento agregado (${it.segments.size + 1})",
                 exportedUri = null,
             )
         }
@@ -273,7 +322,11 @@ class TrimViewModel(app: Application) : AndroidViewModel(app) {
 
     fun removeSegment(id: Long) {
         _state.update {
-            it.copy(segments = it.segments.filterNot { it.id == id }, exportedUri = null)
+            it.copy(
+                segments = it.segments.filterNot { seg -> seg.id == id },
+                selectedSegmentId = if (it.selectedSegmentId == id) null else it.selectedSegmentId,
+                exportedUri = null,
+            )
         }
     }
 
@@ -292,45 +345,121 @@ class TrimViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------- Preview ----------
 
-    /** Plays the current selection in a loop so the user can check the cut. */
+    /**
+     * Conventional play/pause of the current selection: pausing stays where
+     * it was and playing again continues from there. Reaching the end stops
+     * (no loop); [restartPreview] goes back to the start of the selection.
+     */
     fun togglePreview() {
         if (_state.value.isPreviewing) {
-            stopPreview()
+            pausePreview()
             return
         }
         val s = _state.value
         val file = s.files.firstOrNull { it.id == s.selectedFileId } ?: return
         if (file.selEndMs - file.selStartMs < MIN_SEGMENT_MS) return
+
+        val player = previewPlayer
+        if (player != null && previewFileId == file.id) {
+            // Resume the existing player, seeking only if its position fell
+            // outside the selection (e.g. it had already reached the end).
+            previewEndMs = file.selEndMs
+            previewWantPlay = true
+            _state.update { it.copy(isPreviewing = true) }
+            if (previewPrepared) {
+                val pos = runCatching { player.currentPosition }.getOrDefault(0)
+                if (pos < file.selStartMs || pos >= file.selEndMs) {
+                    runCatching { player.seekTo(file.selStartMs.toInt()) }
+                    _state.update { it.copy(previewPositionMs = file.selStartMs) }
+                }
+                runCatching { player.start() }
+                schedulePreviewLoop(player)
+            }
+            // If still preparing, onPrepared starts it because wantPlay is set.
+            return
+        }
+
         stopPreview()
-        val player = MediaPlayer()
-        previewPlayer = player
+        val newPlayer = MediaPlayer()
+        previewPlayer = newPlayer
+        previewFileId = file.id
+        previewEndMs = file.selEndMs
+        previewPrepared = false
+        previewWantPlay = true
         _state.update { it.copy(isPreviewing = true, previewPositionMs = file.selStartMs) }
         try {
-            player.setDataSource(appContext, file.uri)
-            player.setOnPreparedListener { p ->
-                p.seekTo(file.selStartMs.toInt())
-                p.start()
-                schedulePreviewLoop(p, file.selStartMs, file.selEndMs)
+            newPlayer.setDataSource(appContext, file.uri)
+            newPlayer.setOnPreparedListener { p ->
+                if (previewPlayer !== p) return@setOnPreparedListener
+                previewPrepared = true
+                val startAt = _state.value.files
+                    .firstOrNull { it.id == previewFileId }?.selStartMs ?: file.selStartMs
+                runCatching { p.seekTo(startAt.toInt()) }
+                if (previewWantPlay) {
+                    runCatching { p.start() }
+                    schedulePreviewLoop(p)
+                } else {
+                    _state.update {
+                        it.copy(isPreviewing = false, previewPositionMs = startAt)
+                    }
+                }
             }
-            player.setOnErrorListener { _, _, _ ->
+            newPlayer.setOnErrorListener { _, _, _ ->
                 stopPreview()
                 true
             }
-            player.prepareAsync()
+            newPlayer.prepareAsync()
         } catch (e: Exception) {
             stopPreview()
         }
     }
 
-    private fun schedulePreviewLoop(player: MediaPlayer, startMs: Long, endMs: Long) {
+    private fun pausePreview() {
+        previewWantPlay = false
+        previewHandler.removeCallbacksAndMessages(null)
+        val player = previewPlayer
+        if (player != null && previewPrepared) {
+            val pos = runCatching { player.currentPosition }.getOrDefault(0)
+            runCatching { if (player.isPlaying) player.pause() }
+            _state.update { it.copy(isPreviewing = false, previewPositionMs = pos.toLong()) }
+        } else {
+            // Still preparing: onPrepared will leave it paused at the start.
+            _state.update { it.copy(isPreviewing = false) }
+        }
+    }
+
+    /** Back to the start of the selection, keeping play/pause as it was. */
+    fun restartPreview() {
+        val s = _state.value
+        val file = s.files.firstOrNull { it.id == s.selectedFileId } ?: return
+        val player = previewPlayer
+        if (player != null && previewFileId == file.id && previewPrepared) {
+            previewEndMs = file.selEndMs
+            runCatching { player.seekTo(file.selStartMs.toInt()) }
+            _state.update { it.copy(previewPositionMs = file.selStartMs) }
+            if (s.isPreviewing) schedulePreviewLoop(player)
+        } else {
+            stopPreview()
+            _state.update { it.copy(previewPositionMs = file.selStartMs) }
+        }
+    }
+
+    private fun schedulePreviewLoop(player: MediaPlayer) {
+        previewHandler.removeCallbacksAndMessages(null)
         val check = object : Runnable {
             override fun run() {
-                if (previewPlayer !== player) return
+                if (previewPlayer !== player || !_state.value.isPreviewing) return
                 val pos = runCatching { player.currentPosition }.getOrDefault(0)
-                _state.update { it.copy(previewPositionMs = pos.toLong()) }
-                if (pos >= endMs.toInt()) {
-                    runCatching { player.seekTo(startMs.toInt()) }
+                if (pos >= previewEndMs.toInt()) {
+                    // End of the selection: stop there, do not loop.
+                    previewWantPlay = false
+                    runCatching { if (player.isPlaying) player.pause() }
+                    _state.update {
+                        it.copy(isPreviewing = false, previewPositionMs = previewEndMs)
+                    }
+                    return
                 }
+                _state.update { it.copy(previewPositionMs = pos.toLong()) }
                 previewHandler.postDelayed(this, 100)
             }
         }
@@ -342,6 +471,10 @@ class TrimViewModel(app: Application) : AndroidViewModel(app) {
         runCatching { previewPlayer?.stop() }
         runCatching { previewPlayer?.release() }
         previewPlayer = null
+        previewFileId = null
+        previewEndMs = 0L
+        previewPrepared = false
+        previewWantPlay = false
         if (_state.value.isPreviewing || _state.value.previewPositionMs != null) {
             _state.update { it.copy(isPreviewing = false, previewPositionMs = null) }
         }

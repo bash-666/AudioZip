@@ -3,8 +3,11 @@ package com.compresoraudio.app.ui
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
@@ -12,27 +15,33 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCut
+import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -44,6 +53,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -52,19 +62,30 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -75,6 +96,23 @@ import com.compresoraudio.app.audio.formatBytes
 import com.compresoraudio.app.audio.formatMs
 import kotlin.math.abs
 import kotlin.math.round
+
+/** Stable accent color per loaded audio, by position in the list. */
+private val AudioPalette = listOf(
+    Color(0xFF7C5CFF),
+    Color(0xFF0E9F6E),
+    Color(0xFFE67E22),
+    Color(0xFFD6336C),
+    Color(0xFF1971C2),
+    Color(0xFF0CA678),
+    Color(0xFFF08C00),
+    Color(0xFF9C36B5),
+)
+
+private fun colorForFile(files: List<TrimFileItem>, fileId: Long): Color {
+    val idx = files.indexOfFirst { it.id == fileId }
+    return AudioPalette[(if (idx >= 0) idx else fileId.toInt()).mod(AudioPalette.size)]
+}
 
 @Composable
 fun TrimScreen(viewModel: TrimViewModel = viewModel()) {
@@ -124,116 +162,121 @@ fun TrimScreen(viewModel: TrimViewModel = viewModel()) {
         }
     }
 
+    val selected = state.files.firstOrNull { it.id == state.selectedFileId }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 8.dp),
     ) {
-        StepHeader("1", "Elige los audios")
-        Spacer(Modifier.height(8.dp))
-        Button(
-            onClick = { pickFiles.launch(arrayOf("audio/*")) },
-            enabled = !state.isExporting,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Icon(Icons.Filled.Add, contentDescription = null)
-            Spacer(Modifier.padding(horizontal = 4.dp))
-            Text("Agregar audios")
-        }
-        Spacer(Modifier.height(8.dp))
-        OutlinedButton(
-            onClick = { pickInputFolder.launch(null) },
-            enabled = !state.isExporting,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Icon(Icons.Filled.Folder, contentDescription = null)
-            Spacer(Modifier.padding(horizontal = 4.dp))
-            Text("Agregar carpeta")
-        }
-        if (state.files.isEmpty()) {
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = "Puedes mezclar formatos: mp3, ogg, opus, wav, flac y m4a. " +
-                    "Los segmentos se unen en un solo archivo.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-
-        if (state.files.isNotEmpty()) {
-            Spacer(Modifier.height(20.dp))
-            StepHeader("2", "Recorta la sección")
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = "Arrastra los marcadores de la onda para elegir qué parte guardar. " +
-                    "Toca la onda para mover el marcador más cercano. " +
-                    "Si no quieres recortar, toca «Agregar audio completo a la lista».",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(8.dp))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                state.files.forEach { file ->
-                    FilterChip(
-                        selected = file.id == state.selectedFileId,
-                        onClick = { viewModel.selectFile(file.id) },
-                        label = { Text(file.name, maxLines = 1) },
-                    )
-                }
-            }
-            if (state.files.size > 1) {
-                Spacer(Modifier.height(8.dp))
-                OutlinedButton(
-                    onClick = { viewModel.addAllFilesWhole() },
-                    enabled = !state.isExporting,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.Filled.Add, contentDescription = null)
-                    Spacer(Modifier.padding(horizontal = 4.dp))
-                    Text("Agregar todos los audios completos")
-                }
-            }
-
-            val selected = state.files.firstOrNull { it.id == state.selectedFileId }
-            if (selected != null) {
-                Spacer(Modifier.height(12.dp))
-                TrimEditorCard(
-                    file = selected,
-                    isPreviewing = state.isPreviewing,
-                    previewPositionMs = state.previewPositionMs,
-                    isExporting = state.isExporting,
-                    onRangeChange = { s, e -> viewModel.setRange(selected.id, s, e) },
-                    onReset = { viewModel.resetSelection(selected.id) },
-                    onTogglePreview = { viewModel.togglePreview() },
-                    onAddSegment = { viewModel.addSegment() },
-                    onAddWholeFile = { viewModel.addWholeFile(selected.id) },
-                    onRemoveFile = { viewModel.removeFile(selected.id) },
-                )
-            }
-        }
-
-        Spacer(Modifier.height(20.dp))
-        StepHeader("3", "Segmentos para unir")
-        Spacer(Modifier.height(8.dp))
-        SegmentsCard(
-            segments = state.segments,
-            isExporting = state.isExporting,
-            onMove = { id, up -> viewModel.moveSegment(id, up) },
-            onRemove = { viewModel.removeSegment(it) },
-            onClearAll = { viewModel.clearAll() },
-            hasFiles = state.files.isNotEmpty(),
+        Text(
+            text = "Elige un audio, recorta su fragmento y añádelo. " +
+                "Luego elige otro audio y repite.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
-        Spacer(Modifier.height(20.dp))
-        StepHeader("4", "Exporta")
+        // ---- Tus audios: selector claro ----
+        Spacer(Modifier.height(14.dp))
+        SectionTitle("Tus audios")
         Spacer(Modifier.height(8.dp))
-        ExportCard(
+        state.files.forEach { file ->
+            AudioSelectorCard(
+                file = file,
+                color = colorForFile(state.files, file.id),
+                selected = file.id == state.selectedFileId,
+                enabled = !state.isExporting,
+                onSelect = { viewModel.selectFile(file.id) },
+                onRemove = { viewModel.removeFile(file.id) },
+            )
+            Spacer(Modifier.height(7.dp))
+        }
+        AddAudioButton(
+            enabled = !state.isExporting,
+            onClick = { pickFiles.launch(arrayOf("audio/*")) },
+        )
+        Row(modifier = Modifier.fillMaxWidth()) {
+            Spacer(Modifier.weight(1f))
+            TextButton(
+                onClick = { pickInputFolder.launch(null) },
+                enabled = !state.isExporting,
+            ) {
+                Icon(
+                    Icons.Filled.Folder,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(4.dp))
+                Text("Añadir carpeta")
+            }
+        }
+        if (state.files.isEmpty()) {
+            Text(
+                text = "Puedes mezclar formatos: mp3, ogg, opus, wav, flac y m4a. " +
+                    "Los fragmentos se unen en un solo archivo.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
+        // ---- Editor del audio elegido ----
+        if (selected != null) {
+            Spacer(Modifier.height(10.dp))
+            SectionTitle("Fragmento de: ${selected.name}")
+            Spacer(Modifier.height(8.dp))
+            TrimEditor(
+                file = selected,
+                accent = colorForFile(state.files, selected.id),
+                isPreviewing = state.isPreviewing,
+                previewPositionMs = state.previewPositionMs,
+                isExporting = state.isExporting,
+                onRangeChange = { s, e -> viewModel.setRange(selected.id, s, e) },
+                onTogglePreview = { viewModel.togglePreview() },
+                onRestartPreview = { viewModel.restartPreview() },
+                onAddSegment = { viewModel.addSegment() },
+                onAddWholeFile = { viewModel.addWholeFile(selected.id) },
+            )
+        }
+
+        // ---- Resultado final: un solo preview ----
+        Spacer(Modifier.height(18.dp))
+        SectionTitle("Resultado final")
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = "Todos los fragmentos juntos, a escala y con el color de su audio. " +
+                "Toca un bloque para verlo arriba; la × lo quita.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(8.dp))
+        ResultPreview(
+            state = state,
+            onSelectSegment = { viewModel.selectSegment(it) },
+            onRemoveSegment = { viewModel.removeSegment(it) },
+        )
+        Spacer(Modifier.height(6.dp))
+        Row(modifier = Modifier.fillMaxWidth()) {
+            Text(
+                text = "${state.segments.size} " +
+                    if (state.segments.size == 1) "fragmento" else "fragmentos",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.weight(1f))
+            Text(
+                text = "Duración total " +
+                    formatMs(state.segments.sumOf { it.endMs - it.startMs }),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
+        // ---- Exportar ----
+        Spacer(Modifier.height(18.dp))
+        SectionTitle("Exportar")
+        Spacer(Modifier.height(8.dp))
+        ExportSection(
             state = state,
             onFormat = { viewModel.setOutputFormat(it) },
             onQuality = { viewModel.setQuality(it) },
@@ -245,7 +288,7 @@ fun TrimScreen(viewModel: TrimViewModel = viewModel()) {
         )
 
         if (state.message.isNotEmpty()) {
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(10.dp))
             Text(
                 text = state.message,
                 style = MaterialTheme.typography.bodySmall,
@@ -257,65 +300,191 @@ fun TrimScreen(viewModel: TrimViewModel = viewModel()) {
 }
 
 @Composable
-private fun StepHeader(number: String, title: String) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(
-            modifier = Modifier
-                .size(28.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.primary),
-            contentAlignment = Alignment.Center,
+private fun SectionTitle(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.titleMedium,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
+@Composable
+private fun AudioSelectorCard(
+    file: TrimFileItem,
+    color: Color,
+    selected: Boolean,
+    enabled: Boolean,
+    onSelect: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    Card(
+        onClick = onSelect,
+        enabled = enabled,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(
+            width = if (selected) 2.dp else 1.dp,
+            color = if (selected) color else MaterialTheme.colorScheme.outlineVariant,
+        ),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surface,
+        ),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
         ) {
-            Text(
-                text = number,
-                color = MaterialTheme.colorScheme.onPrimary,
-                style = MaterialTheme.typography.titleSmall,
+            Box(
+                modifier = Modifier
+                    .width(14.dp)
+                    .height(40.dp)
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(color),
             )
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = file.name,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "${formatBytes(file.sizeBytes)} · ${formatMs(file.durationMs)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (selected) {
+                Box(
+                    modifier = Modifier
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .background(color),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Filled.Check,
+                        contentDescription = "Audio elegido",
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+                Spacer(Modifier.width(2.dp))
+            }
+            IconButton(onClick = onRemove, enabled = enabled, modifier = Modifier.size(36.dp)) {
+                Icon(
+                    Icons.Filled.Close,
+                    contentDescription = "Quitar ${file.name}",
+                    modifier = Modifier.size(18.dp),
+                )
+            }
         }
-        Spacer(Modifier.padding(horizontal = 4.dp))
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleMedium,
-        )
     }
 }
 
 @Composable
-private fun TrimEditorCard(
+private fun AddAudioButton(enabled: Boolean, onClick: () -> Unit) {
+    val primary = MaterialTheme.colorScheme.primary
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(56.dp)
+            .alpha(if (enabled) 1f else 0.4f)
+            .drawBehind {
+                drawRoundRect(
+                    color = primary,
+                    style = Stroke(
+                        width = 2.dp.toPx(),
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(14f, 9f)),
+                    ),
+                    cornerRadius = CornerRadius(14.dp.toPx(), 14.dp.toPx()),
+                )
+            }
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Filled.Add, contentDescription = null, tint = primary)
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = "Añadir audio",
+                style = MaterialTheme.typography.titleMedium,
+                color = primary,
+            )
+        }
+    }
+}
+
+/** Icon tool with a tiny label underneath, so its function is clear. */
+@Composable
+private fun RowScope.ToolButton(
+    icon: ImageVector,
+    label: String,
+    primary: Boolean = false,
+    enabled: Boolean = true,
+    weight: Float = 1f,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = RoundedCornerShape(14.dp),
+        color = if (primary) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant
+        },
+        contentColor = if (primary) {
+            MaterialTheme.colorScheme.onPrimary
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        modifier = Modifier
+            .weight(weight)
+            .alpha(if (enabled) 1f else 0.4f),
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.padding(vertical = 9.dp, horizontal = 2.dp),
+        ) {
+            Icon(icon, contentDescription = label, modifier = Modifier.size(26.dp))
+            Spacer(Modifier.height(3.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+            )
+        }
+    }
+}
+
+@Composable
+private fun TrimEditor(
     file: TrimFileItem,
+    accent: Color,
     isPreviewing: Boolean,
     previewPositionMs: Long?,
     isExporting: Boolean,
     onRangeChange: (Long, Long) -> Unit,
-    onReset: () -> Unit,
     onTogglePreview: () -> Unit,
+    onRestartPreview: () -> Unit,
     onAddSegment: () -> Unit,
     onAddWholeFile: () -> Unit,
-    onRemoveFile: () -> Unit,
 ) {
     Card(
+        shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surface,
         ),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = file.name,
-                    style = MaterialTheme.typography.titleSmall,
-                    modifier = Modifier.weight(1f),
-                )
-                IconButton(onClick = onRemoveFile, enabled = !isExporting) {
-                    Icon(Icons.Filled.Close, contentDescription = "Quitar archivo")
-                }
-            }
-            Text(
-                text = "${formatBytes(file.sizeBytes)} · duración ${formatMs(file.durationMs)}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(8.dp))
             when {
                 file.peaks != null -> {
                     WaveformView(
@@ -324,8 +493,31 @@ private fun TrimEditorCard(
                         startMs = file.selStartMs,
                         endMs = file.selEndMs,
                         playheadMs = previewPositionMs,
+                        accent = accent,
                         onRangeChange = onRangeChange,
                     )
+                    Spacer(Modifier.height(6.dp))
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = "Inicio ${formatMs(file.selStartMs)}",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            text = if (previewPositionMs != null) {
+                                "${formatMs(previewPositionMs)} / ${formatMs(file.selEndMs)}"
+                            } else {
+                                "Selección ${formatMs(file.selEndMs - file.selStartMs)}"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            text = "Fin ${formatMs(file.selEndMs)}",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
                     Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TimeField(
@@ -343,18 +535,12 @@ private fun TrimEditorCard(
                             modifier = Modifier.weight(1f),
                         )
                     }
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = "Duración de la selección: ${formatMs(file.selEndMs - file.selStartMs)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                 }
                 file.waveLoading -> {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(160.dp),
+                            .height(140.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -376,56 +562,330 @@ private fun TrimEditorCard(
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = "No se pudo generar la onda. Puedes usar el archivo completo.",
+                            text = "No se pudo generar la onda. " +
+                                "Puedes añadir el audio completo.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
                         )
                     }
                 }
             }
             Spacer(Modifier.height(12.dp))
-            OutlinedButton(
-                onClick = onTogglePreview,
-                enabled = !isExporting,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Icon(
-                    if (isPreviewing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                    contentDescription = null,
+            val paused = !isPreviewing && previewPositionMs != null &&
+                previewPositionMs > file.selStartMs && previewPositionMs < file.selEndMs
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ToolButton(
+                    icon = if (isPreviewing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                    label = when {
+                        isPreviewing -> "Pausar"
+                        paused -> "Continuar"
+                        else -> "Reproducir"
+                    },
+                    primary = true,
+                    enabled = !isExporting,
+                    onClick = onTogglePreview,
                 )
-                Spacer(Modifier.padding(horizontal = 4.dp))
-                Text(if (isPreviewing) "Pausar vista previa" else "Escuchar selección")
+                ToolButton(
+                    icon = Icons.Filled.Replay,
+                    label = "Reiniciar",
+                    enabled = !isExporting,
+                    onClick = onRestartPreview,
+                )
+                ToolButton(
+                    icon = Icons.Filled.ContentCut,
+                    label = "Añadir fragmento",
+                    primary = true,
+                    enabled = !isExporting && file.cachedPath != null,
+                    onClick = onAddSegment,
+                )
+                ToolButton(
+                    icon = Icons.Filled.MusicNote,
+                    label = "Audio completo",
+                    enabled = !isExporting && file.cachedPath != null,
+                    onClick = onAddWholeFile,
+                )
             }
-            Spacer(Modifier.height(4.dp))
-            Row {
-                TextButton(onClick = onReset, enabled = !isExporting) {
-                    Text("Seleccionar todo")
-                }
-                Spacer(Modifier.weight(1f))
-                TextButton(onClick = onRemoveFile, enabled = !isExporting) {
-                    Text("Quitar archivo")
-                }
-            }
-            Spacer(Modifier.height(4.dp))
-            Button(
-                onClick = onAddSegment,
-                enabled = !isExporting,
-                modifier = Modifier.fillMaxWidth(),
+        }
+    }
+}
+
+@Composable
+private fun ResultPreview(
+    state: TrimUiState,
+    onSelectSegment: (Long) -> Unit,
+    onRemoveSegment: (Long) -> Unit,
+) {
+    if (state.segments.isEmpty()) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(92.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                .border(
+                    1.dp,
+                    MaterialTheme.colorScheme.outlineVariant,
+                    RoundedCornerShape(14.dp),
+                )
+                .padding(12.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "Aún no hay fragmentos.\n" +
+                    "Elige un audio, recorta y toca las tijeras.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+        }
+        return
+    }
+    val totalMs = state.segments.sumOf { it.endMs - it.startMs }.coerceAtLeast(1L)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(92.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
+            .padding(5.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        state.segments.forEachIndexed { idx, seg ->
+            val durMs = (seg.endMs - seg.startMs).coerceAtLeast(1L)
+            // Small minimum share so very short fragments stay tappable,
+            // without distorting the scale much.
+            val weight = maxOf(durMs.toFloat(), totalMs * 0.08f)
+            val color = colorForFile(state.files, seg.fileId)
+            val selected = seg.id == state.selectedSegmentId
+            Box(
+                modifier = Modifier
+                    .weight(weight)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(color)
+                    .then(
+                        if (selected) {
+                            Modifier.border(
+                                2.dp,
+                                MaterialTheme.colorScheme.onSurface,
+                                RoundedCornerShape(9.dp),
+                            )
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .clickable(enabled = !state.isExporting) { onSelectSegment(seg.id) }
+                    .padding(horizontal = 5.dp, vertical = 3.dp),
             ) {
-                Icon(Icons.Filled.Add, contentDescription = null)
-                Spacer(Modifier.padding(horizontal = 4.dp))
-                Text("Agregar recorte a la lista")
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "${idx + 1} · " +
+                                seg.fileName.substringBeforeLast('.', seg.fileName),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        // Nested clickable: consumes its own tap, so removing
+                        // does not also select the block underneath.
+                        Box(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.45f))
+                                .clickable(enabled = !state.isExporting) {
+                                    onRemoveSegment(seg.id)
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                Icons.Filled.Close,
+                                contentDescription = "Quitar fragmento ${idx + 1}",
+                                tint = Color.White,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                    }
+                    MiniWave(
+                        file = state.files.firstOrNull { it.id == seg.fileId },
+                        seg = seg,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                    )
+                    Text(
+                        text = formatMs(durMs),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                        maxLines = 1,
+                    )
+                }
             }
-            Spacer(Modifier.height(8.dp))
-            OutlinedButton(
-                onClick = onAddWholeFile,
-                enabled = !isExporting,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Icon(Icons.Filled.Add, contentDescription = null)
-                Spacer(Modifier.padding(horizontal = 4.dp))
-                Text("Agregar audio completo a la lista")
-            }
+        }
+    }
+}
+
+/** Real waveform slice of the source audio between the fragment's times. */
+@Composable
+private fun MiniWave(file: TrimFileItem?, seg: TrimSegment, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val peaks = file?.peaks
+        val durationMs = file?.durationMs ?: 0L
+        if (peaks == null || peaks.isEmpty() || durationMs <= 0L) {
+            drawLine(
+                color = Color.White.copy(alpha = 0.7f),
+                start = Offset(0f, size.height / 2f),
+                end = Offset(size.width, size.height / 2f),
+                strokeWidth = 2f,
+            )
+            return@Canvas
+        }
+        val from = (seg.startMs.toFloat() / durationMs * peaks.size)
+            .toInt().coerceIn(0, peaks.size - 1)
+        val to = (seg.endMs.toFloat() / durationMs * peaks.size)
+            .toInt().coerceIn(from + 1, peaks.size)
+        val count = to - from
+        val barW = size.width / count
+        val midY = size.height / 2f
+        for (i in 0 until count) {
+            val amp = (peaks[from + i] * size.height * 0.45f).coerceAtLeast(1f)
+            val x = i * barW + barW / 2f
+            drawLine(
+                color = Color.White.copy(alpha = 0.92f),
+                start = Offset(x, midY - amp),
+                end = Offset(x, midY + amp),
+                strokeWidth = (barW * 0.65f).coerceAtLeast(1f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ExportSection(
+    state: TrimUiState,
+    onFormat: (OutputFormat) -> Unit,
+    onQuality: (Quality) -> Unit,
+    onBitrate: (Int) -> Unit,
+    onPickOutput: () -> Unit,
+    onExport: () -> Unit,
+    onCancel: () -> Unit,
+    onShare: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        OutputFormat.entries.forEach { format ->
+            FilterChip(
+                selected = state.outputFormat == format,
+                onClick = { onFormat(format) },
+                enabled = !state.isExporting,
+                label = { Text(format.ext.uppercase()) },
+            )
+        }
+    }
+    Spacer(Modifier.height(6.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Quality.entries.forEach { quality ->
+            FilterChip(
+                selected = state.quality == quality,
+                onClick = { onQuality(quality) },
+                enabled = !state.isExporting,
+                label = { Text(quality.label) },
+            )
+        }
+    }
+    if (state.quality == Quality.MANUAL &&
+        state.outputFormat != OutputFormat.WAV &&
+        state.outputFormat != OutputFormat.FLAC
+    ) {
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = "Bitrate: ${state.manualBitrateKbps} kbps",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Slider(
+            value = state.manualBitrateKbps.toFloat(),
+            onValueChange = { v ->
+                val snapped = ((v - 32f) / 8f).let { round(it).toInt() } * 8 + 32
+                onBitrate(snapped)
+            },
+            valueRange = 32f..320f,
+            steps = 35,
+            enabled = !state.isExporting,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+    Spacer(Modifier.height(10.dp))
+    LinearProgressIndicator(
+        progress = { if (state.isExporting) state.exportProgress else 0f },
+        modifier = Modifier.fillMaxWidth(),
+    )
+    Spacer(Modifier.height(4.dp))
+    Row(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text = when {
+                state.isExporting && state.exportProgress < 0.4f -> "Uniendo…"
+                state.isExporting && state.exportProgress < 0.8f ->
+                    "Convirtiendo a ${state.outputFormat.ext.uppercase()}…"
+                state.isExporting -> "Guardando…"
+                state.exportedUri != null -> "Listo. Guardado en ${state.outputFolderLabel}."
+                else -> "Listo para exportar"
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.weight(1f))
+        Text(
+            text = if (state.isExporting) {
+                "${(state.exportProgress * 100).toInt()}%"
+            } else {
+                "0%"
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    Spacer(Modifier.height(10.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        ToolButton(
+            icon = Icons.Filled.FileDownload,
+            label = "Exportar ${state.outputFormat.ext.uppercase()}",
+            primary = true,
+            enabled = !state.isExporting && state.segments.isNotEmpty(),
+            weight = 2f,
+            onClick = onExport,
+        )
+        ToolButton(
+            icon = Icons.Filled.Close,
+            label = "Cancelar",
+            enabled = state.isExporting,
+            onClick = onCancel,
+        )
+        ToolButton(
+            icon = Icons.Filled.Folder,
+            label = state.outputFolderLabel,
+            enabled = !state.isExporting,
+            onClick = onPickOutput,
+        )
+    }
+    if (state.exportedUri != null && !state.isExporting) {
+        Spacer(Modifier.height(8.dp))
+        OutlinedButton(onClick = onShare, modifier = Modifier.fillMaxWidth()) {
+            Icon(Icons.Filled.Share, contentDescription = null)
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = "Compartir ${state.exportedName ?: ""}",
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
@@ -485,192 +945,6 @@ private fun parseMs(text: String): Long? {
 }
 
 @Composable
-private fun SegmentsCard(
-    segments: List<TrimSegment>,
-    isExporting: Boolean,
-    onMove: (Long, Boolean) -> Unit,
-    onRemove: (Long) -> Unit,
-    onClearAll: () -> Unit,
-    hasFiles: Boolean,
-) {
-    Card(
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surface,
-        ),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(modifier = Modifier.padding(12.dp)) {
-            val totalMs = segments.sumOf { it.endMs - it.startMs }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = "Segmentos (${segments.size})" +
-                        if (segments.isNotEmpty()) " · total ${formatMs(totalMs)}" else "",
-                    style = MaterialTheme.typography.titleSmall,
-                    modifier = Modifier.weight(1f),
-                )
-                if (segments.isNotEmpty() && hasFiles) {
-                    TextButton(onClick = onClearAll, enabled = !isExporting) {
-                        Text("Quitar todo")
-                    }
-                }
-            }
-            if (segments.isEmpty()) {
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = "Toca «Agregar audio completo a la lista» para unir un audio entero, " +
-                        "o recorta una sección y toca «Agregar recorte a la lista». " +
-                        "El orden de la lista es el orden del archivo final.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            } else {
-                Spacer(Modifier.height(8.dp))
-                segments.forEachIndexed { idx, seg ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = "${idx + 1}.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.padding(end = 8.dp),
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = seg.fileName,
-                                style = MaterialTheme.typography.bodyMedium,
-                                maxLines = 1,
-                            )
-                            Text(
-                                text = "${formatMs(seg.startMs)} → ${formatMs(seg.endMs)} " +
-                                    "(${formatMs(seg.endMs - seg.startMs)})",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        IconButton(
-                            onClick = { onMove(seg.id, true) },
-                            enabled = !isExporting && idx > 0,
-                        ) {
-                            Icon(Icons.Filled.KeyboardArrowUp, contentDescription = "Subir")
-                        }
-                        IconButton(
-                            onClick = { onMove(seg.id, false) },
-                            enabled = !isExporting && idx < segments.size - 1,
-                        ) {
-                            Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Bajar")
-                        }
-                        IconButton(onClick = { onRemove(seg.id) }, enabled = !isExporting) {
-                            Icon(Icons.Filled.Close, contentDescription = "Quitar segmento")
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ExportCard(
-    state: TrimUiState,
-    onFormat: (OutputFormat) -> Unit,
-    onQuality: (Quality) -> Unit,
-    onBitrate: (Int) -> Unit,
-    onPickOutput: () -> Unit,
-    onExport: () -> Unit,
-    onCancel: () -> Unit,
-    onShare: () -> Unit,
-) {
-    Card(
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surface,
-        ),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(modifier = Modifier.padding(12.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FormatDropdown(
-                    label = "Formato",
-                    selected = state.outputFormat.label,
-                    options = OutputFormat.entries.map { it.label },
-                    onSelect = { label ->
-                        OutputFormat.entries.firstOrNull { it.label == label }?.let(onFormat)
-                    },
-                    modifier = Modifier.weight(1f),
-                )
-                FormatDropdown(
-                    label = "Calidad",
-                    selected = state.quality.label,
-                    options = Quality.entries.map { it.label },
-                    onSelect = { label ->
-                        Quality.entries.firstOrNull { it.label == label }?.let(onQuality)
-                    },
-                    modifier = Modifier.weight(1f),
-                )
-            }
-            if (state.quality == Quality.MANUAL &&
-                state.outputFormat != OutputFormat.WAV &&
-                state.outputFormat != OutputFormat.FLAC
-            ) {
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = "Bitrate: ${state.manualBitrateKbps} kbps",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                Slider(
-                    value = state.manualBitrateKbps.toFloat(),
-                    onValueChange = { v ->
-                        val snapped = ((v - 32f) / 8f).let { round(it).toInt() } * 8 + 32
-                        onBitrate(snapped)
-                    },
-                    valueRange = 32f..320f,
-                    steps = 35,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = "Salida: ${state.outputFolderLabel}",
-                style = MaterialTheme.typography.bodyMedium,
-            )
-            Spacer(Modifier.height(8.dp))
-            OutlinedButton(onClick = onPickOutput, enabled = !state.isExporting) {
-                Text("Cambiar carpeta de salida")
-            }
-            Spacer(Modifier.height(12.dp))
-            if (state.isExporting) {
-                LinearProgressIndicator(
-                    progress = { state.exportProgress },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = onExport, enabled = false, modifier = Modifier.weight(1f)) {
-                        Text("Exportando… ${(state.exportProgress * 100).toInt()}%")
-                    }
-                    OutlinedButton(onClick = onCancel) {
-                        Text("Cancelar")
-                    }
-                }
-            } else {
-                Button(
-                    onClick = onExport,
-                    enabled = state.segments.isNotEmpty(),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("Exportar unión")
-                }
-                if (state.exportedUri != null) {
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedButton(onClick = onShare, modifier = Modifier.fillMaxWidth()) {
-                        Icon(Icons.Filled.Share, contentDescription = null)
-                        Spacer(Modifier.padding(horizontal = 4.dp))
-                        Text("Compartir ${state.exportedName ?: ""}")
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
 fun WaveformView(
     peaks: FloatArray,
     durationMs: Long,
@@ -679,27 +953,38 @@ fun WaveformView(
     playheadMs: Long?,
     onRangeChange: (Long, Long) -> Unit,
     modifier: Modifier = Modifier,
+    accent: Color = Color.Unspecified,
 ) {
     val density = LocalDensity.current
     val handleTouchPx = with(density) { 40.dp.toPx() }
     var widthPx by remember { mutableFloatStateOf(0f) }
-    val primary = MaterialTheme.colorScheme.primary
+    val primary = if (accent == Color.Unspecified) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        accent
+    }
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
     val selColor = primary.copy(alpha = 0.12f)
-    val playheadColor = MaterialTheme.colorScheme.onPrimaryContainer
+    val playheadColor = MaterialTheme.colorScheme.onSurface
+    // The gesture coroutine outlives recompositions, so it must read the
+    // current range/callback instead of the values captured at first layout.
+    val currentStart by rememberUpdatedState(startMs)
+    val currentEnd by rememberUpdatedState(endMs)
+    val currentOnRangeChange by rememberUpdatedState(onRangeChange)
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(160.dp)
+            .height(150.dp)
             .onSizeChanged { widthPx = it.width.toFloat() }
             .pointerInput(peaks, durationMs) {
                 awaitEachGesture {
                     if (widthPx <= 0f || durationMs <= 0L) return@awaitEachGesture
                     val down = awaitFirstDown()
+                    down.consume()
                     val x = down.position.x
-                    val startX = startMs.toFloat() / durationMs * widthPx
-                    val endX = endMs.toFloat() / durationMs * widthPx
+                    val startX = currentStart.toFloat() / durationMs * widthPx
+                    val endX = currentEnd.toFloat() / durationMs * widthPx
                     val dragging = when {
                         abs(x - startX) <= handleTouchPx -> 1
                         abs(x - endX) <= handleTouchPx -> 2
@@ -707,10 +992,16 @@ fun WaveformView(
                     }
                     if (dragging == 0) {
                         val t = (x / widthPx * durationMs).toLong()
-                        if (abs(t - startMs) <= abs(t - endMs)) {
-                            onRangeChange(t.coerceIn(0L, endMs - MIN_SEGMENT_MS), endMs)
+                        if (abs(t - currentStart) <= abs(t - currentEnd)) {
+                            currentOnRangeChange(
+                                t.coerceIn(0L, currentEnd - MIN_SEGMENT_MS),
+                                currentEnd,
+                            )
                         } else {
-                            onRangeChange(startMs, t.coerceIn(startMs + MIN_SEGMENT_MS, durationMs))
+                            currentOnRangeChange(
+                                currentStart,
+                                t.coerceIn(currentStart + MIN_SEGMENT_MS, durationMs),
+                            )
                         }
                         return@awaitEachGesture
                     }
@@ -721,9 +1012,15 @@ fun WaveformView(
                         val t = (change.position.x / widthPx * durationMs)
                             .toLong().coerceIn(0L, durationMs)
                         if (dragging == 1) {
-                            onRangeChange(t.coerceIn(0L, endMs - MIN_SEGMENT_MS), endMs)
+                            currentOnRangeChange(
+                                t.coerceIn(0L, currentEnd - MIN_SEGMENT_MS),
+                                currentEnd,
+                            )
                         } else {
-                            onRangeChange(startMs, t.coerceIn(startMs + MIN_SEGMENT_MS, durationMs))
+                            currentOnRangeChange(
+                                currentStart,
+                                t.coerceIn(currentStart + MIN_SEGMENT_MS, durationMs),
+                            )
                         }
                         change.consume()
                     }
@@ -741,18 +1038,20 @@ fun WaveformView(
                 size = Size((endX - startX).coerceAtLeast(0f), h),
             )
             val n = peaks.size
-            val barW = w / n
-            val midY = h / 2f
-            for (i in 0 until n) {
-                val x = i * barW
-                val amp = (peaks[i] * h * 0.45f).coerceAtLeast(1.5f)
-                val inSel = x >= startX && x <= endX
-                drawLine(
-                    color = if (inSel) primary else dim.copy(alpha = 0.55f),
-                    start = Offset(x + barW / 2f, midY - amp),
-                    end = Offset(x + barW / 2f, midY + amp),
-                    strokeWidth = (barW * 0.6f).coerceAtLeast(1.5f),
-                )
+            if (n > 0) {
+                val barW = w / n
+                val midY = h / 2f
+                for (i in 0 until n) {
+                    val x = i * barW
+                    val amp = (peaks[i] * h * 0.45f).coerceAtLeast(1.5f)
+                    val inSel = x >= startX && x <= endX
+                    drawLine(
+                        color = if (inSel) primary else dim.copy(alpha = 0.55f),
+                        start = Offset(x + barW / 2f, midY - amp),
+                        end = Offset(x + barW / 2f, midY + amp),
+                        strokeWidth = (barW * 0.6f).coerceAtLeast(1.5f),
+                    )
+                }
             }
             drawLine(primary, Offset(startX, 0f), Offset(startX, h), strokeWidth = 3f)
             drawLine(primary, Offset(endX, 0f), Offset(endX, h), strokeWidth = 3f)
